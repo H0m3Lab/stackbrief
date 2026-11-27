@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Optional **status sources** (`STATUS_SOURCES`, off by default): summary files other apps write (schema
+  `<app>-status/1`, e.g. UnraidGuard's hardware/replication summary) become a short `==== Status ====` block above the
+  brief, outside the AI-reviewed report. A missing, unknown-format or old file (`STATUS_MAX_AGE_MIN`, default 30) gives
+  exactly one line. Neither app depends on the other. Contract tests: `tests/status-sources.sh`.
+
 ### Changed
 - **The Claude gateway is now its own project, [H0m3Lab/claude-gateway](https://github.com/H0m3Lab/claude-gateway)**: one shared Claude
   container that your other self-hosted apps can use too, with one memory. Stackbrief runs only the scanner

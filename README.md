@@ -138,6 +138,22 @@ networks:
   monitoring: {external: true}
 ```
 
+**Status from other apps (optional, off by default).** Apps that write a small status summary file (schema
+`<app>-status/1`: `kind`, `source`, `generated_at`, `state`, `headline`, `lines`) can appear as a short
+`==== Status ====` block above the brief. Mount their folder read-only and list the files:
+
+```yaml
+services:
+  scanner:
+    volumes: [/srv/appdata/stackbrief/status:/status:ro]
+```
+```
+STATUS_SOURCES=/status/unraidguard.json
+```
+
+The block is not part of what the AI reviews. A missing, unreadable, unknown-format or old file
+(`STATUS_MAX_AGE_MIN`, default 30) prints one line, so a silent source is never shown as fine.
+
 ## Limits
 
 - One Docker host per install. Run one per host.

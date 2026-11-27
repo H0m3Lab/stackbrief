@@ -160,6 +160,28 @@ SUBJ="[Stackbrief] $HOST_LABEL $TODAY: $nv new version(s), $nb rebuild(s), $ns i
 cp "$WORK/body" "$D/reports/$TODAY.txt"
 { echo "image|severity|id|package|installed|fixed in"; cat "$WORK/secfull"; } > "$D/reports/$TODAY-security.txt"
 
+# ---- optional status sources: summary files other apps write (schema "<app>-status/1", e.g. UnraidGuard).
+# Off when STATUS_SOURCES is empty. Shown above the brief, outside the AI-reviewed report. A missing, unknown or
+# old file gives exactly one line. Values come from another app: control characters stripped, lines capped.
+status_block() {
+  local f max now age src
+  max=$(( ${STATUS_MAX_AGE_MIN:-30} * 60 )); now=$(date +%s)
+  for f in $(tr ',' ' ' <<<"${STATUS_SOURCES:-}"); do
+    src=$(basename "$f")
+    if ! jq -e 'type=="object" and (.kind|type=="string") and (.kind|test("^[a-z0-9-]+-status/1$"))' "$f" >/dev/null 2>&1; then
+      echo "- $src: status source unavailable or in an unknown format"; continue
+    fi
+    src=$(jq -r '.source // "status"' "$f" | tr -cd '[:alnum:] ._-' | head -c 40)
+    age=$(jq -r --argjson now "$now" '($now - (.generated_at | sub("\\.[0-9]+"; "") | fromdateiso8601)) | floor' "$f" 2>/dev/null || echo 999999)
+    if [ "${age:-999999}" -gt "$max" ]; then
+      echo "- $src: status is stale (last update $(jq -r '.generated_at // "unknown"' "$f" | tr -cd '[:alnum:]:.TZ-'))"; continue
+    fi
+    jq -r '"- \(.source // "status"): \((.state // "unknown") | ascii_upcase) - \(.headline // "")", ((.lines // [])[:15][] | "    \(.)")' "$f" \
+      | sed 's/[[:cntrl:]]//g' | cut -c1-200
+  done
+}
+STATUS=$(status_block)
+
 # ---- AI review (gateway job update-review). Any failure -> plain report with a one-line reason.
 review_note=""
 if [ -n "${GATEWAY_KEY:-}" ]; then
@@ -179,11 +201,12 @@ if [ -s "$WORK/review" ]; then
   cp "$WORK/review" "$D/reports/$TODAY-review.txt"
   { echo "Stackbrief for $HOST_LABEL - AI-reviewed. Nothing was changed."
     echo "To start: paste everything from '==== AI ====' down to (not including) '==== Admin ====' into your AI coding agent."
+    [ -n "$STATUS" ] && { echo; echo "==== Status ===="; echo "$STATUS"; }
     echo; cat "$WORK/review"
     echo; echo; echo "==================== Full report ===================="; echo
     cat "$WORK/body"; } > "$WORK/msg"
 else
-  { echo "($review_note)"; echo; cat "$WORK/body"; } > "$WORK/msg"
+  { echo "($review_note)"; [ -n "$STATUS" ] && { echo; echo "==== Status ===="; echo "$STATUS"; }; echo; cat "$WORK/body"; } > "$WORK/msg"
 fi
 find "$D/reports" -name '*.txt' -mtime +"$KEEP_DAYS" -delete
 sort -u "$WORK/keys" > "$PREV"

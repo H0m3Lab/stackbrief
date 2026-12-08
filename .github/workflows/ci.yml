@@ -23,6 +23,8 @@ jobs:
           persist-credentials: false
       - name: ShellCheck
         run: docker run --rm -v "$PWD:/m:ro" koalaman/shellcheck:v0.10.0 -S warning /m/scanner/scan.sh /m/scanner/entrypoint.sh
+      - name: Upstream label cannot reach a shell
+        run: docker run --rm -v "$PWD:/m:ro" alpine:3.24 sh -c "apk add -q bash && bash /m/tests/upstream-label.sh"
       - name: Compose file is valid
         run: |
           cp .env.example .env

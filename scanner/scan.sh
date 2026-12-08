@@ -33,6 +33,10 @@ done | sed 's#|/#|#' | sort > "$WORK/inv"
 cut -d'|' -f1 "$WORK/inv" | sort -u > "$WORK/refs"
 for f in newver newbuild sec secfull ok notes keys; do : > "$WORK/$f"; done
 
+# an image reference as written in compose files: registry[:port]/path[:tag], no digest, nothing a shell or sed reads
+valid_image_ref() {
+  [[ "$1" =~ ^[a-z0-9]([a-z0-9._/-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9._-]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?$ ]]
+}
 norm_suffix() { sed -E 's/(-r[0-9]+)?-ls[0-9]+$/-ls#/' <<<"$1"; }   # linuxserver.io build counters
 
 while read -r ref; do
@@ -41,6 +45,11 @@ while read -r ref; do
   first_id=$(head -1 <<<"$ids")
   # patch layer: label stackbrief.upstream (or homelab.upstream) = the official image it was built on
   up=$(docker image inspect -f '{{with index .Config.Labels "stackbrief.upstream"}}{{.}}{{else}}{{with index .Config.Labels "homelab.upstream"}}{{.}}{{end}}{{end}}' "$first_id" 2>/dev/null)
+  # the label is written by the image's author: accept only a plain image reference (it reaches regctl/docker/awk)
+  if [ -n "$up" ] && ! valid_image_ref "$up"; then
+    echo "  $ref ($names): ignored an invalid upstream label (not an image reference)" >> "$WORK/notes"
+    up=""
+  fi
   vref=${up:-$ref}
   repo=${vref%:*}; tag=${vref##*:}; [ "$repo" = "$vref" ] && tag=latest
   pnote=""; [ -n "$up" ] && pnote=" [patch layer: change BASE + image tag together, then rebuild]"
@@ -109,7 +118,7 @@ while read -r ref; do
     if [ -s "$WORK/v" ]; then
       crit=$(grep -c '^CRITICAL' "$WORK/v"); high=$(grep -c '^HIGH' "$WORK/v")
       # CVE keys use the repository without the tag, so a version bump doesn't re-mark old findings as NEW
-      cut -d'|' -f2 "$WORK/v" | sort -u | sed "s#^#cve|$repo|#" > "$WORK/vk"
+      cut -d'|' -f2 "$WORK/v" | sort -u | awk -v p="cve|$repo|" '{print p $0}' > "$WORK/vk"   # data, never a sed program
       newc=$(grep -cvxFf "$PREV" "$WORK/vk"); [ "$FIRST_RUN" = 1 ] && newc=0
       build=""; [ "$(wc -w <<<"$ids")" -gt 1 ] && build=" [build ${id#sha256:}"; build="${build:0:20}${build:+]}"
       newtxt=""; [ "$newc" -gt 0 ] && newtxt=", $newc new"
@@ -123,7 +132,7 @@ while read -r ref; do
                | group_by(split(":")[0]) | map("\(.[0]|split(":")[0]) \(map(split(":")[1])|.[0:8]|join(","))\(if length>8 then ",..." else "" end)") | join("; ")' \
           "$WORK/t.json" | sed 's/^/      packages: /'
       } >> "$WORK/sec"
-      sed "s#^#$ref ($idnames)|#" "$WORK/v" >> "$WORK/secfull"
+      awk -v p="$ref ($idnames)|" '{print p $0}' "$WORK/v" >> "$WORK/secfull"
       cat "$WORK/vk" >> "$WORK/keys"; flagged=1
     fi
   done

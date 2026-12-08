@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-08
+
+### Security
+- **Command injection through an image label (high):** the patch-layer label `stackbrief.upstream` /
+  `homelab.upstream` is written by the image's author, and its value ended up inside a `sed` program. GNU sed's
+  `e` flag runs text as a shell command, so a hostile image could run commands as root in the scanner, which has the
+  Docker socket (= the host). The label is now accepted only if it is a plain image reference (otherwise ignored, with a
+  note in the report), and no `sed` program is built from data any more (`awk -v`). New test
+  `tests/upstream-label.sh` (in CI). Found by Codebrief's weekly AI audit, proven before fixing.
+
 ## [0.2.0] - 2026-12-08
 
 ### Security
@@ -52,5 +62,6 @@ First public release.
 ### Fixed
 - Line endings forced to LF so the scripts work when the repository is cloned on Windows.
 
-[Unreleased]: https://github.com/H0m3Lab/stackbrief/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/H0m3Lab/stackbrief/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/H0m3Lab/stackbrief/compare/v0.2.0...v0.2.1
 [0.1.0]: https://github.com/H0m3Lab/stackbrief/releases/tag/v0.1.0

@@ -182,11 +182,16 @@ status_block() {
 }
 STATUS=$(status_block)
 
+# Secrets go to curl as a config on stdin (-K -), never as arguments: arguments are visible to every user
+# of the host in ps and /proc/<pid>/cmdline while the transfer runs.
+cfgq() { printf '%s' "$1" | sed 's/[\\"]/\\&/g'; }
+
 # ---- AI review (gateway job update-review). Any failure -> plain report with a one-line reason.
 review_note=""
 if [ -n "${GATEWAY_KEY:-}" ]; then
   jq -n --rawfile input "$WORK/body" '{job:"update-review", input:$input}' > "$WORK/req.json"
-  if curl -sS -m "${GATEWAY_TIMEOUT:-900}" -H "Authorization: Bearer $GATEWAY_KEY" -H 'Content-Type: application/json' \
+  if printf 'header = "Authorization: Bearer %s"\n' "$(cfgq "$GATEWAY_KEY")" \
+     | curl -sS -m "${GATEWAY_TIMEOUT:-900}" -K - -H 'Content-Type: application/json' \
        --data-binary @"$WORK/req.json" "$GATEWAY_URL/ask" > "$WORK/rev.json" 2>"$WORK/reverr" \
      && jq -e '.ok == true' "$WORK/rev.json" >/dev/null 2>&1; then
     jq -r '.text' "$WORK/rev.json" | sed -n '/^==== AI ====/,$p' > "$WORK/review"
@@ -220,10 +225,12 @@ for n in $(tr ',' ' ' <<<"${NOTIFY:-stdout}"); do
       { printf 'From: Stackbrief <%s>\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s.%s@stackbrief>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n' \
           "$MAIL_FROM" "$MAIL_TO" "$SUBJ" "$(date -R)" "$(date +%s)" "$RANDOM"
         sed 's/$/\r/' "$WORK/msg"; } > "$WORK/mail"
-      curl -sS --ssl-reqd --url "$SMTP_URL" --user "$SMTP_USER:$SMTP_PASS" --mail-from "$MAIL_FROM" \
+      printf 'user = "%s:%s"\n' "$(cfgq "$SMTP_USER")" "$(cfgq "$SMTP_PASS")" \
+        | curl -sS --ssl-reqd -K - --url "$SMTP_URL" --mail-from "$MAIL_FROM" \
         --mail-rcpt "$MAIL_TO" --upload-file "$WORK/mail" || { echo "smtp delivery failed"; rc=1; } ;;
     ntfy)
-      curl -sS -o /dev/null -H "Title: $SUBJ" ${NTFY_TOKEN:+-H "Authorization: Bearer $NTFY_TOKEN"} \
+      { [ -n "${NTFY_TOKEN:-}" ] && printf 'header = "Authorization: Bearer %s"\n' "$(cfgq "$NTFY_TOKEN")"; true; } \
+        | curl -sS -o /dev/null -K - -H "Title: $SUBJ" \
         -H "Filename: stackbrief-$TODAY.txt" -T "$WORK/msg" "$NTFY_URL" || { echo "ntfy delivery failed"; rc=1; } ;;
     webhook)
       jq -n --arg subject "$SUBJ" --rawfile text "$WORK/msg" '{subject:$subject, text:$text}' \

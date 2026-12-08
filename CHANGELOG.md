@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
+### Security
+- The SMTP password, `GATEWAY_KEY` and `NTFY_TOKEN` were passed to curl as arguments, so any user on the host could
+  read them in `ps` / `/proc/<pid>/cmdline` while a transfer ran. They now go to curl as a config on stdin (`-K -`).
+
 ### Added
 - Optional **status sources** (`STATUS_SOURCES`, off by default): summary files other apps write (schema
   `<app>-status/1`, e.g. UnraidGuard's hardware/replication summary) become a short `==== Status ====` block above the

@@ -4,7 +4,8 @@
 Listing containers and running Trivy/regctl needs `/var/run/docker.sock`, which is root-equivalent
 on the host. Keep the scanner image small and auditable: it is one shell script (`scanner/scan.sh`)
 on Alpine with curl, jq and the Docker CLI. It never starts, stops or changes your containers. The only
-containers it runs are short-lived `regclient/regctl` and `aquasec/trivy` (pinned tags in `.env`).
+containers it runs are short-lived `regclient/regctl` and `aquasec/trivy` (pinned by tag and digest in `scanner/scan.sh`; `REGCTL_IMAGE` / `TRIVY_IMAGE` in `.env` override them,
+keep a digest there too).
 
 ## The AI has nothing that can act
 The [Claude gateway](https://github.com/H0m3Lab/claude-gateway) runs Claude Code with `--tools Read,Write,Edit,Glob,Grep`, working directory = its own

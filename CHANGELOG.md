@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-09
+
+### Security
+- The Trivy and regctl helper images are pinned by digest, not only by tag (Trivy gets the Docker socket, so a
+  re-pushed tag would run as root on the host). `docs/security.md` said they were pinned in `.env`; corrected, and
+  `.env.example` documents `REGCTL_IMAGE` / `TRIVY_IMAGE`. (Claude weekly audit 2026-12-09.)
+
 ## [0.2.4] - 2026-12-09
 
 ### Fixed

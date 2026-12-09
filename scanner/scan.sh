@@ -11,8 +11,9 @@ set -u
 D=/data
 CFG=/config
 HOST_LABEL=${STACKBRIEF_HOST:-this Docker host}
-REGCTL_IMG=${REGCTL_IMAGE:-regclient/regctl:v0.11.7}
-TRIVY_IMG=${TRIVY_IMAGE:-aquasec/trivy:0.76.2}
+# pinned by digest: Trivy gets the Docker socket (= root on the host), so a re-pushed tag must not change what runs
+REGCTL_IMG=${REGCTL_IMAGE:-regclient/regctl:v0.11.7@sha256:45b57933c2b67bb1e280b4baaa220ef1ab212c81268ab19589fa1e83719c7c82}
+TRIVY_IMG=${TRIVY_IMAGE:-aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb}
 TRIVY_CACHE=${TRIVY_CACHE_VOLUME:-stackbrief-trivy-cache}
 SEVERITY=${SEVERITY:-HIGH,CRITICAL}
 KEEP_DAYS=${REPORT_KEEP_DAYS:-60}

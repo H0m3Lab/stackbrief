@@ -52,9 +52,9 @@ docs/                     security model, patch-layer recipes, decisions example
 | One scan, printed | `docker compose run --rm scanner scan --no-notify` |
 | Gateway logs | `docker logs claude` |
 
-CI (`.github/workflows/ci.yml`) runs ShellCheck, `docker compose config`,
-both image builds, and a gitleaks history scan. There are no unit tests yet; test changes with a real
-scan on a test host (`scan --no-notify`).
+CI (`.github/workflows/ci.yml`) runs ShellCheck, the contract tests in `tests/` (upstream label, delivery
+secrets), `docker compose config`, both image builds, and a gitleaks history scan. Test other changes with a
+real scan on a test host (`scan --no-notify`).
 
 ## Configuration
 

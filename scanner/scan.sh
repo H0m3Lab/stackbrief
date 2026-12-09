@@ -194,6 +194,12 @@ STATUS=$(status_block)
 # Secrets go to curl as a config on stdin (-K -), never as arguments: arguments are visible to every user
 # of the host in ps and /proc/<pid>/cmdline while the transfer runs.
 cfgq() { printf '%s' "$1" | sed 's/[\\"]/\\&/g'; }
+# A URL that may carry a token (webhook, heartbeat) as a curl config line: url = "...". Control characters are
+# refused: a newline would let the value add its own curl options to the config.
+cfg_url() {
+  if [[ "$1" == *[[:cntrl:]]* ]]; then echo "$2 contains a control character; not used" >&2; return 1; fi
+  printf 'url = "%s"\n' "$(cfgq "$1")"
+}
 
 # ---- AI review (gateway job update-review). Any failure -> plain report with a one-line reason.
 review_note=""
@@ -242,11 +248,18 @@ for n in $(tr ',' ' ' <<<"${NOTIFY:-stdout}"); do
         | curl -sS -o /dev/null -K - -H "Title: $SUBJ" \
         -H "Filename: stackbrief-$TODAY.txt" -T "$WORK/msg" "$NTFY_URL" || { echo "ntfy delivery failed"; rc=1; } ;;
     webhook)
-      jq -n --arg subject "$SUBJ" --rawfile text "$WORK/msg" '{subject:$subject, text:$text}' \
-        | curl -sS -o /dev/null -H 'Content-Type: application/json' --data-binary @- "$WEBHOOK_URL" || { echo "webhook delivery failed"; rc=1; } ;;
+      # the URL (often holding a token) goes on stdin as config, so the JSON body comes from a file
+      jq -n --arg subject "$SUBJ" --rawfile text "$WORK/msg" '{subject:$subject, text:$text}' > "$WORK/hook.json"
+      { cfg=$(cfg_url "${WEBHOOK_URL:-}" WEBHOOK_URL) && printf '%s\n' "$cfg" \
+        | curl -sS -o /dev/null -K - -H 'Content-Type: application/json' --data-binary @"$WORK/hook.json"; } \
+        || { echo "webhook delivery failed"; rc=1; } ;;
     stdout) echo "$SUBJ"; cat "$WORK/msg" ;;
     *) echo "unknown NOTIFY target '$n'"; rc=1 ;;
   esac
 done
-[ "$rc" = 0 ] && [ -n "${HEARTBEAT_URL:-}" ] && curl -fsS -m 10 -o /dev/null "$HEARTBEAT_URL"
+# ---- heartbeat (only after every notifier worked); its URL goes to curl on stdin like the other secrets
+if [ "$rc" = 0 ] && [ -n "${HEARTBEAT_URL:-}" ]; then
+  if cfg=$(cfg_url "$HEARTBEAT_URL" HEARTBEAT_URL); then printf '%s\n' "$cfg" | curl -fsS -m 10 -o /dev/null -K -
+  else rc=1; fi
+fi
 exit $rc

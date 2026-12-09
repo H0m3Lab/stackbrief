@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-09
+
+### Security
+- **Webhook and heartbeat URLs on the command line (medium):** `WEBHOOK_URL` and `HEARTBEAT_URL` usually carry a
+  secret token, but they were passed to curl as arguments, so any user on the host could read them in `ps` /
+  `/proc/<pid>/cmdline` while the transfer ran. They now go to curl as a config on stdin (`-K -`), like the gateway key
+  and the ntfy token; a URL containing a control character is refused (it could add its own curl options), and that
+  delivery counts as failed. New test `tests/delivery-secrets.sh` (in CI) runs the real delivery code against a fake
+  curl: before the fix both secrets were in curl's arguments. Found by a Codex read-only audit, proven before fixing.
+
 ## [0.2.1] - 2026-12-08
 
 ### Security
@@ -62,7 +72,8 @@ First public release.
 ### Fixed
 - Line endings forced to LF so the scripts work when the repository is cloned on Windows.
 
-[Unreleased]: https://github.com/H0m3Lab/stackbrief/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/H0m3Lab/stackbrief/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/H0m3Lab/stackbrief/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/H0m3Lab/stackbrief/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/H0m3Lab/stackbrief/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/H0m3Lab/stackbrief/releases/tag/v0.1.0

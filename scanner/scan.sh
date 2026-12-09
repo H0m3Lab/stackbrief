@@ -27,9 +27,23 @@ PREV=$D/state/prev-keys.txt; [ -f "$PREV" ] || : > "$PREV"; FIRST_RUN=0; [ -s "$
 regctl() { docker run --rm "$REGCTL_IMG" "$@" 2>/dev/null; }
 
 # ---- inventory: configured image ref | image id | container name (stackbrief's own containers included)
-docker ps -q | while read -r c; do
+# If Docker cannot be listed, nothing was checked: say so, keep the saved state, and send no heartbeat
+# (before 0.2.4 an unreachable Docker gave "everything up to date" and wiped the NEW markers; Claude audit 2026-12-09).
+SCAN_FAILED=0
+if ! docker ps -q > "$WORK/ids" 2> "$WORK/docker.err"; then
+  SCAN_FAILED="docker ps failed: $(tr -d '\000-\011\013-\037' < "$WORK/docker.err" | head -c 300)"
+elif [ ! -s "$WORK/ids" ]; then
+  SCAN_FAILED="Docker reported no running containers (the scanner itself should be one)"
+fi
+if [ "$SCAN_FAILED" != 0 ]; then
+  SUBJ="[Stackbrief] $HOST_LABEL $TODAY: scan FAILED - Docker not reachable"
+  { echo "Stackbrief could not list the containers on $HOST_LABEL, so NOTHING was checked."
+    echo "$SCAN_FAILED"
+    echo "The saved state was kept: the next good scan compares against the last good one."; } > "$WORK/msg"
+else   # the whole scan; ends before "# ---- deliver"
+while read -r c; do
   docker inspect -f '{{.Config.Image}}|{{.Image}}|{{.Name}}' "$c"
-done | sed 's#|/#|#' | sort > "$WORK/inv"
+done < "$WORK/ids" | sed 's#|/#|#' | sort > "$WORK/inv"
 cut -d'|' -f1 "$WORK/inv" | sort -u > "$WORK/refs"
 for f in newver newbuild sec secfull ok notes keys; do : > "$WORK/$f"; done
 
@@ -230,10 +244,11 @@ else
 fi
 find "$D/reports" -name '*.txt' -mtime +"$KEEP_DAYS" -delete
 sort -u "$WORK/keys" > "$PREV"
+fi   # end of the scan (SCAN_FAILED = 0)
 
 # ---- deliver (NOTIFY = comma list of smtp, ntfy, webhook, stdout)
-[ "${1:-}" = "--no-notify" ] && { cat "$WORK/msg"; exit 0; }
-rc=0
+[ "${1:-}" = "--no-notify" ] && { cat "$WORK/msg"; [ "$SCAN_FAILED" = 0 ]; exit; }
+rc=0; [ "$SCAN_FAILED" = 0 ] || rc=1   # a failed scan is delivered, but never confirmed by the heartbeat
 for n in $(tr ',' ' ' <<<"${NOTIFY:-stdout}"); do
   case $n in
     smtp)

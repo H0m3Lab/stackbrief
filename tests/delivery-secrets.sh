@@ -12,7 +12,7 @@ pass=0; fail=0
 ok() { if eval "$2"; then pass=$((pass+1)); else echo "FAIL: $1"; fail=$((fail+1)); fi; }
 
 # --- the code under test: the helpers + everything from "# ---- deliver" to the end of scan.sh
-{ echo 'set -u'
+{ echo 'set -u'; echo 'SCAN_FAILED=0'
   sed -n '/^cfgq() /p' "$D/scanner/scan.sh"
   sed -n '/^cfg_url() {/,/^}/p' "$D/scanner/scan.sh"
   sed -n '/^# ---- deliver/,$p' "$D/scanner/scan.sh"; } > "$T/deliver.sh"

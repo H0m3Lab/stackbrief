@@ -27,6 +27,8 @@ jobs:
         run: docker run --rm -v "$PWD:/m:ro" alpine:3.24 sh -c "apk add -q bash && bash /m/tests/upstream-label.sh"
       - name: Webhook and heartbeat URLs stay off the command line
         run: docker run --rm -v "$PWD:/m:ro" alpine:3.24 sh -c "apk add -q bash jq && bash /m/tests/delivery-secrets.sh"
+      - name: Docker unreachable means a failed scan
+        run: docker run --rm -v "$PWD:/m:ro" alpine:3.24 sh -c "apk add -q bash jq curl && bash /m/tests/docker-unreachable.sh"
       - name: Compose file is valid
         run: |
           cp .env.example .env

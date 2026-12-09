@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-09
+
+### Fixed
+- When Docker could not be reached (or listed no containers), the report said "everything up to date", the saved
+  state was wiped (so the next report lost its NEW markers) and the heartbeat confirmed a good run. The scan now
+  says it FAILED, keeps the saved state, exits 1 and sends no heartbeat (Claude weekly audit 2026-12-09).
+
 ## [0.2.3] - 2026-12-09
 
 ### Security

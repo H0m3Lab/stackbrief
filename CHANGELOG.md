@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-09
+
+### Fixed
+- An image whose Trivy scan failed was listed under "Up to date", and the subject could say "everything up to
+  date". It is now counted in the subject ("N security scan(s) FAILED"), kept out of the Up to date list, and its
+  known CVEs stay known for the next run (Claude weekly audit 2026-12-09).
+
 ## [0.2.5] - 2026-12-09
 
 ### Security

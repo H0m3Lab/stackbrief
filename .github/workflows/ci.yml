@@ -28,6 +28,8 @@ jobs:
         run: docker run --rm -v "$PWD:/m:ro" alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf sh -c "apk add -q bash jq && bash /m/tests/delivery-secrets.sh"
       - name: Docker unreachable means a failed scan
         run: docker run --rm -v "$PWD:/m:ro" alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf sh -c "apk add -q bash jq curl && bash /m/tests/docker-unreachable.sh"
+      - name: A failed security scan is never up to date
+        run: docker run --rm -v "$PWD:/m:ro" alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf sh -c "apk add -q bash jq curl && bash /m/tests/trivy-failure.sh"
       - name: Compose file is valid
         run: |
           cp .env.example .env

@@ -46,7 +46,7 @@ while read -r c; do
   docker inspect -f '{{.Config.Image}}|{{.Image}}|{{.Name}}' "$c"
 done < "$WORK/ids" | sed 's#|/#|#' | sort > "$WORK/inv"
 cut -d'|' -f1 "$WORK/inv" | sort -u > "$WORK/refs"
-for f in newver newbuild sec secfull ok notes keys; do : > "$WORK/$f"; done
+for f in newver newbuild sec secfull ok notes keys scanfail; do : > "$WORK/$f"; done
 
 # an image reference as written in compose files: registry[:port]/path[:tag], no digest, nothing a shell or sed reads
 valid_image_ref() {
@@ -125,7 +125,9 @@ while read -r ref; do
       "$TRIVY_IMG" image --quiet --scanners vuln --severity "$SEVERITY" --ignore-unfixed \
       --format json "$id" > "$WORK/t.json" 2>"$WORK/t.err"
     if ! jq -e . "$WORK/t.json" >/dev/null 2>&1; then
-      echo "  $ref: security scan failed ($(head -c 150 "$WORK/t.err" | tr '\n' ' '))" >> "$WORK/notes"; continue
+      # a failed scan is not "up to date": listed as failed, and its known CVEs stay known (no false NEW next time)
+      echo "  $ref: security scan failed ($(head -c 150 "$WORK/t.err" | tr '\n' ' '))" >> "$WORK/notes"
+      echo "$ref" >> "$WORK/scanfail"; grep -F "cve|$repo|" "$PREV" >> "$WORK/keys"; flagged=1; continue
     fi
     jq -r '[.Results[]?.Vulnerabilities[]?] | unique_by(.VulnerabilityID+.PkgName)
            | sort_by(if .Severity=="CRITICAL" then 0 else 1 end) | .[]
@@ -163,7 +165,9 @@ nv=$(wc -l < "$WORK/newver"); nb=$(wc -l < "$WORK/newbuild"); ns=$(grep -c '^[^ 
 nnew=$(sort -u "$WORK/keys" | grep -cvxFf "$PREV"); [ "$FIRST_RUN" = 1 ] && nnew=0
 SUBJ="[Stackbrief] $HOST_LABEL $TODAY: $nv new version(s), $nb rebuild(s), $ns image(s) with fixable security issues"
 [ "$nnew" -gt 0 ] && SUBJ="$SUBJ - $nnew new since last run"
-[ "$((nv+nb+ns))" = 0 ] && SUBJ="[Stackbrief] $HOST_LABEL $TODAY: everything up to date"
+nf=$(sort -u "$WORK/scanfail" | grep -c .)
+[ "$nf" -gt 0 ] && SUBJ="$SUBJ - $nf security scan(s) FAILED"
+[ "$((nv+nb+ns+nf))" = 0 ] && SUBJ="[Stackbrief] $HOST_LABEL $TODAY: everything up to date"
 {
   echo "Stackbrief update report for $HOST_LABEL. Nothing was changed."
   echo "NEW = not in the previous report."

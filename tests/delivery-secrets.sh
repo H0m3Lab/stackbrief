@@ -54,6 +54,16 @@ ok "newline in WEBHOOK_URL: refused, exit 1"         '[ "$rc" = 1 ] && [ ! -s "$
 run NOTIFY=stdout HEARTBEAT_URL=$'https://ping.example.com/x\rinsecure'
 ok "control char in HEARTBEAT_URL: refused, exit 1"  '[ "$rc" = 1 ] && [ ! -s "$T/argv.log" ]'
 
+# ntfy (Antigravity audit 2026-12-09): the topic URL is the credential of a public topic
+NTFY='https://ntfy.example.com/NTFY-SECRET-TOPIC'
+run NOTIFY=ntfy NTFY_URL="$NTFY" NTFY_TOKEN=tk_TOKENVALUE   # guard:allow gitleaks:allow (fake test value)
+ok "ntfy: delivery succeeds"                         '[ "$rc" = 0 ]'
+ok "ntfy topic is not a curl argument"               '! grep -q NTFY-SECRET-TOPIC "$T/argv.log"'
+ok "ntfy URL goes to curl as config on stdin"        'grep -qxF "url = \"$NTFY\"" "$T/stdin.log"'
+ok "ntfy token still on stdin, not an argument"      'grep -q "Bearer tk_TOKENVALUE" "$T/stdin.log" && ! grep -q TOKENVALUE "$T/argv.log"'
+run NOTIFY=ntfy NTFY_URL=$'https://ntfy.example.com/x\ninsecure'
+ok "control char in NTFY_URL: refused, exit 1"       '[ "$rc" = 1 ] && [ ! -s "$T/argv.log" ]'
+
 # no heartbeat when it is not set
 run NOTIFY=stdout
 ok "no HEARTBEAT_URL: curl not called"               '[ "$rc" = 0 ] && [ ! -s "$T/argv.log" ]'

@@ -241,17 +241,19 @@ for n in $(tr ',' ' ' <<<"${NOTIFY:-stdout}"); do
           "$MAIL_FROM" "$MAIL_TO" "$SUBJ" "$(date -R)" "$(date +%s)" "$RANDOM"
         sed 's/$/\r/' "$WORK/msg"; } > "$WORK/mail"
       printf 'user = "%s:%s"\n' "$(cfgq "$SMTP_USER")" "$(cfgq "$SMTP_PASS")" \
-        | curl -sS --ssl-reqd -K - --url "$SMTP_URL" --mail-from "$MAIL_FROM" \
+        | curl -sS -m 300 --ssl-reqd -K - --url "$SMTP_URL" --mail-from "$MAIL_FROM" \
         --mail-rcpt "$MAIL_TO" --upload-file "$WORK/mail" || { echo "smtp delivery failed"; rc=1; } ;;
     ntfy)
-      { [ -n "${NTFY_TOKEN:-}" ] && printf 'header = "Authorization: Bearer %s"\n' "$(cfgq "$NTFY_TOKEN")"; true; } \
-        | curl -sS -o /dev/null -K - -H "Title: $SUBJ" \
-        -H "Filename: stackbrief-$TODAY.txt" -T "$WORK/msg" "$NTFY_URL" || { echo "ntfy delivery failed"; rc=1; } ;;
+      # the topic URL is the credential of a public ntfy topic: on stdin as config like the token, never an argument
+      { cfg=$(cfg_url "${NTFY_URL:-}" NTFY_URL) \
+        && { printf '%s\n' "$cfg"; [ -n "${NTFY_TOKEN:-}" ] && printf 'header = "Authorization: Bearer %s"\n' "$(cfgq "$NTFY_TOKEN")"; true; } \
+        | curl -sS -m 120 -o /dev/null -K - -H "Title: $SUBJ" \
+        -H "Filename: stackbrief-$TODAY.txt" -T "$WORK/msg"; } || { echo "ntfy delivery failed"; rc=1; } ;;
     webhook)
       # the URL (often holding a token) goes on stdin as config, so the JSON body comes from a file
       jq -n --arg subject "$SUBJ" --rawfile text "$WORK/msg" '{subject:$subject, text:$text}' > "$WORK/hook.json"
       { cfg=$(cfg_url "${WEBHOOK_URL:-}" WEBHOOK_URL) && printf '%s\n' "$cfg" \
-        | curl -sS -o /dev/null -K - -H 'Content-Type: application/json' --data-binary @"$WORK/hook.json"; } \
+        | curl -sS -m 120 -o /dev/null -K - -H 'Content-Type: application/json' --data-binary @"$WORK/hook.json"; } \
         || { echo "webhook delivery failed"; rc=1; } ;;
     stdout) echo "$SUBJ"; cat "$WORK/msg" ;;
     *) echo "unknown NOTIFY target '$n'"; rc=1 ;;

@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-09
+
+### Security
+- `NTFY_URL` (the topic URL is the credential of a public ntfy topic) now goes to curl on stdin like the other
+  secrets, never as an argument; a URL with a control character is refused.
+
+### Fixed
+- smtp, ntfy and webhook deliveries have a time limit, so a hung server cannot hold up the run.
+
 ## [0.2.2] - 2026-12-09
 
 ### Security

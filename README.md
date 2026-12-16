@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" alt="Stackbrief logo" width="120"></p>
+
 # Stackbrief - Powered by AI
 
 **Turns the daily wall of "updates available" and CVE noise from your Docker host into a short,

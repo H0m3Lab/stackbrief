@@ -32,10 +32,11 @@ mkdir -p "$D/reports" "$D/state"
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 # Only one scan at a time: two would mix up the saved state. The second one leaves quietly (exit 0).
 exec 9>"$D/state/lock"; flock -n 9 || { echo "a scan is already running"; exit 0; }
-# prev-keys.txt = one line per finding of the last scan. What is not in it is marked NEW. When it is empty or missing
-# this counts as a first run and nothing is marked NEW (everything would be).
+# prev-keys.txt = one line per finding of the last delivered report. What is not in it is marked NEW. When the file is
+# missing this is the first run and nothing is marked NEW (everything would be). An empty file means the last report was
+# clean, so everything found now is new. Proven: tests/report-state.sh.
 IGNORE=$CFG/ignore-versions.txt; [ -f "$IGNORE" ] || IGNORE=/dev/null
-PREV=$D/state/prev-keys.txt; [ -f "$PREV" ] || : > "$PREV"; FIRST_RUN=0; [ -s "$PREV" ] || FIRST_RUN=1
+STATE=$D/state/prev-keys.txt; PREV=$STATE; FIRST_RUN=0; [ -f "$PREV" ] || { PREV=/dev/null; FIRST_RUN=1; }
 
 # Ask a registry about an image without pulling it. Errors are hidden here; callers check for an empty answer.
 regctl() { docker run --rm "$REGCTL_IMG" "$@" 2>/dev/null; }
@@ -61,7 +62,7 @@ while read -r c; do
 done < "$WORK/ids" | sed 's#|/#|#' | sort > "$WORK/inv"
 cut -d'|' -f1 "$WORK/inv" | sort -u > "$WORK/refs"
 # One work file per report section. "keys" collects this scan's findings and becomes the next prev-keys.txt.
-for f in newver newbuild sec secfull ok notes keys scanfail; do : > "$WORK/$f"; done
+for f in newver newbuild sec secfull ok notes keys scanfail unchecked; do : > "$WORK/$f"; done
 
 # An image reference as written in compose files: registry[:port]/path[:tag], no digest, nothing a shell or sed reads.
 # Used only for the upstream label, which any image author can write.
@@ -69,7 +70,13 @@ for f in newver newbuild sec secfull ok notes keys scanfail; do : > "$WORK/$f"; 
 valid_image_ref() {
   [[ "$1" =~ ^[a-z0-9]([a-z0-9._/-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9._-]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?$ ]]
 }
+# "  NEW " in front of a finding that was not in the last report, two spaces otherwise. $1 = its key.
+mark() { if [ "$FIRST_RUN" = 1 ] || grep -qxF "$1" "$PREV"; then printf '  '; else printf '  NEW '; fi; }
 norm_suffix() { sed -E 's/(-r[0-9]+)?-ls[0-9]+$/-ls#/' <<<"$1"; }   # linuxserver.io build counters
+
+# The registry did not answer for this image: it is not "up to date", and what was known about it stays known.
+# $1 = image, $2 = start of its keys. Proven: tests/report-state.sh "registry down".
+unchecked() { echo "$1" >> "$WORK/unchecked"; awk -v p="$2" 'index($0,p)==1' "$PREV" >> "$WORK/keys"; }
 
 # --- One round per image reference: versions, rebuilds, security ---
 while read -r ref; do
@@ -84,8 +91,11 @@ while read -r ref; do
     echo "  $ref ($names): ignored an invalid upstream label (not an image reference)" >> "$WORK/notes"
     up=""
   fi
-  vref=${up:-$ref}
-  repo=${vref%:*}; tag=${vref##*:}; [ "$repo" = "$vref" ] && tag=latest
+  # name:tag@sha256:... = pinned by digest: the checks use name:tag. A ":" before a "/" is a registry port, not a tag.
+  vref=${up:-$ref}; pinned=0; [[ "$vref" == *@* ]] && { pinned=1; vref=${vref%%@*}; }
+  repo=${vref%:*}; tag=${vref##*:}; [[ "$repo" = "$vref" || "$tag" == */* ]] && { repo=$vref; tag=""; }
+  # Pinned without a tag: nobody can say which version it is, so "latest" would be a guess.
+  no_tag=0; [ "$pinned" = 1 ] && [ -z "$tag" ] && no_tag=1; tag=${tag:-latest}
   pnote=""; [ -n "$up" ] && pnote=" [patch layer: change BASE + image tag together, then rebuild]"
   [ -n "$up" ] && echo "  $ref ($names): patch layer on $up; version/rebuild checks use the official image" >> "$WORK/notes"
   # No registry digest and no upstream label = built on this host: there is nothing to compare it with.
@@ -95,6 +105,8 @@ while read -r ref; do
 
   if [ "$local_build" = 1 ]; then
     echo "  $ref ($names): built locally; version check skipped, security scan below" >> "$WORK/notes"
+  elif [ "$no_tag" = 1 ]; then
+    echo "  $ref ($names): pinned by digest without a tag; version check not possible, security scan below" >> "$WORK/notes"
   else
     # -- 1. newer version tag
     if ! grep -qxF "$repo" "$IGNORE" && [[ "$tag" =~ ^(v?)([0-9]+(\.[0-9]+)*)(.*)$ ]]; then
@@ -104,7 +116,8 @@ while read -r ref; do
       ncomp=$(awk -F. '{print NF}' <<<"$nums")
       # One retry after 20 s: registries refuse bursts of requests (rate limits).
       regctl tag ls "$repo" > "$WORK/tags" || { sleep 20; regctl tag ls "$repo" > "$WORK/tags"; } \
-        || echo "  $ref: could not list tags (registry refused twice; checked again next run)" >> "$WORK/notes"
+        || { echo "  $ref: could not list tags (registry refused twice; checked again next run)" >> "$WORK/notes"
+             unchecked "$ref" "ver|$repo|"; flagged=1; }
       cur_major=$(cut -d. -f1 <<<"$nums")
       while read -r t; do
         [[ "$t" =~ ^(v?)([0-9]+(\.[0-9]+)*)(.*)$ ]] || continue
@@ -119,7 +132,8 @@ while read -r ref; do
       top=$({ awk '{print $2}' "$WORK/cands"; echo "$tag"; } | sort -V | tail -1)
       major_note=""; [ "$top" != "$best" ] && major_note=" (new major $top also out - planned migration, not urgent)"
       if [ "$best" != "$tag" ]; then
-        echo "$repo $tag -> $best$major_note  ($names)$pnote" >> "$WORK/newver"; echo "ver|$repo|$best" >> "$WORK/keys"; flagged=1
+        echo "$(mark "ver|$repo|$best")$repo $tag -> $best$major_note  ($names)$pnote" >> "$WORK/newver"
+        echo "ver|$repo|$best" >> "$WORK/keys"; flagged=1
       elif [ -n "$major_note" ]; then
         echo "  $ref:$major_note" >> "$WORK/notes"
       fi
@@ -136,12 +150,13 @@ while read -r ref; do
       fi
       for id in $cmpids; do
         if ! docker image inspect "$id" -f '{{range .RepoDigests}}{{println .}}{{end}}' 2>/dev/null | grep -q "@$remote$"; then
-          echo "$ref  has a newer build upstream (same version, usually OS/security patches) -> $action  ($names)" >> "$WORK/newbuild"
+          echo "$(mark "build|$ref|$remote")$ref  has a newer build upstream (same version, usually OS/security patches) -> $action  ($names)" >> "$WORK/newbuild"
           echo "build|$ref|$remote" >> "$WORK/keys"; flagged=1; break
         fi
       done
     else
       echo "  $ref: could not read registry digest" >> "$WORK/notes"
+      unchecked "$ref" "build|$ref|"; flagged=1
     fi
   fi
 
@@ -189,12 +204,6 @@ while read -r ref; do
 done < "$WORK/refs"
 
 # ---- assemble the report
-# Put NEW in front of a line whose image was not in the last scan's list. $1 = key type (ver or build). It looks at the
-# image only, so a still newer version of an image that was already listed is not marked.
-mark_new() { while read -r line; do
-  first=$(awk '{print $1}' <<<"$line")
-  if [ "$FIRST_RUN" = 1 ] || grep -q "^$1|${first%:*}" "$PREV"; then echo "  $line"; else echo "  NEW $line"; fi
-done; }
 # The counts and the subject line. A failed security scan is always named in it (tests/trivy-failure.sh).
 nv=$(wc -l < "$WORK/newver"); nb=$(wc -l < "$WORK/newbuild"); ns=$(grep -c '^[^ ]' "$WORK/sec")
 nnew=$(sort -u "$WORK/keys" | grep -cvxFf "$PREV"); [ "$FIRST_RUN" = 1 ] && nnew=0
@@ -202,14 +211,16 @@ SUBJ="[Stackbrief] $HOST_LABEL $TODAY: $nv new version(s), $nb rebuild(s), $ns i
 [ "$nnew" -gt 0 ] && SUBJ="$SUBJ - $nnew new since last run"
 nf=$(sort -u "$WORK/scanfail" | grep -c .)
 [ "$nf" -gt 0 ] && SUBJ="$SUBJ - $nf security scan(s) FAILED"
-[ "$((nv+nb+ns+nf))" = 0 ] && SUBJ="[Stackbrief] $HOST_LABEL $TODAY: everything up to date"
+nu=$(sort -u "$WORK/unchecked" | grep -c .)
+[ "$nu" -gt 0 ] && SUBJ="$SUBJ - $nu image(s) could not be checked for updates"
+[ "$((nv+nb+ns+nf+nu))" = 0 ] && SUBJ="[Stackbrief] $HOST_LABEL $TODAY: everything up to date"
 {
   echo "Stackbrief update report for $HOST_LABEL. Nothing was changed."
   echo "NEW = not in the previous report."
   echo
-  echo "== 1. NEWER VERSIONS AVAILABLE ($nv)"; [ "$nv" = 0 ] && echo "  none" || mark_new ver < "$WORK/newver"
+  echo "== 1. NEWER VERSIONS AVAILABLE ($nv)"; [ "$nv" = 0 ] && echo "  none" || cat "$WORK/newver"
   echo
-  echo "== 2. NEWER BUILD OF THE SAME VERSION ($nb)"; [ "$nb" = 0 ] && echo "  none" || mark_new build < "$WORK/newbuild"
+  echo "== 2. NEWER BUILD OF THE SAME VERSION ($nb)"; [ "$nb" = 0 ] && echo "  none" || cat "$WORK/newbuild"
   echo
   echo "== 3. SECURITY: $SEVERITY WITH A FIX AVAILABLE ($ns images)"
   echo "   (a fix usually arrives through item 1 or 2; if neither lists the app, its maintainers haven't shipped one yet)"
@@ -290,10 +301,8 @@ if [ -s "$WORK/review" ]; then
 else
   { echo "($review_note)"; [ -n "$STATUS" ] && { echo; echo "==== Status ===="; echo "$STATUS"; }; echo; cat "$WORK/body"; } > "$WORK/msg"
 fi
-# Delete old reports, then save this scan's findings for the next comparison. This happens before delivery and also with
-# --no-notify, so a scan printed by hand uses up the NEW markers.
+# Delete old reports. This scan's findings are saved further down, once the report has been delivered.
 find "$D/reports" -name '*.txt' -mtime +"$KEEP_DAYS" -delete
-sort -u "$WORK/keys" > "$PREV"
 fi   # end of the scan (SCAN_FAILED = 0)
 
 # ---- deliver (NOTIFY = comma list of smtp, ntfy, webhook, stdout)
@@ -313,21 +322,24 @@ for n in $(tr ',' ' ' <<<"${NOTIFY:-stdout}"); do
       # the topic URL is the credential of a public ntfy topic: on stdin as config like the token, never an argument
       { cfg=$(cfg_url "${NTFY_URL:-}" NTFY_URL) \
         && { printf '%s\n' "$cfg"; [ -n "${NTFY_TOKEN:-}" ] && printf 'header = "Authorization: Bearer %s"\n' "$(cfgq "$NTFY_TOKEN")"; true; } \
-        | curl -sS -m 120 -o /dev/null -K - -H "Title: $SUBJ" \
+        | curl -fsS -m 120 -o /dev/null -K - -H "Title: $SUBJ" \
         -H "Filename: stackbrief-$TODAY.txt" -T "$WORK/msg"; } || { echo "ntfy delivery failed"; rc=1; } ;;
     webhook)
       # the URL (often holding a token) goes on stdin as config, so the JSON body comes from a file
       jq -n --arg subject "$SUBJ" --rawfile text "$WORK/msg" '{subject:$subject, text:$text}' > "$WORK/hook.json"
       { cfg=$(cfg_url "${WEBHOOK_URL:-}" WEBHOOK_URL) && printf '%s\n' "$cfg" \
-        | curl -sS -m 120 -o /dev/null -K - -H 'Content-Type: application/json' --data-binary @"$WORK/hook.json"; } \
+        | curl -fsS -m 120 -o /dev/null -K - -H 'Content-Type: application/json' --data-binary @"$WORK/hook.json"; } \
         || { echo "webhook delivery failed"; rc=1; } ;;
     stdout) echo "$SUBJ"; cat "$WORK/msg" ;;
     *) echo "unknown NOTIFY target '$n'"; rc=1 ;;
   esac
 done
+# Everything arrived: from now on these findings are known. A report nobody got, or one printed by hand (--no-notify), does
+# not use up the NEW markers. Written beside it and renamed, so a stop never leaves half a list.
+# Proven: tests/report-state.sh "failed delivery", "--no-notify".
+if [ "$rc" = 0 ]; then sort -u "$WORK/keys" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"; fi
 # ---- heartbeat (only when rc is still 0: the scan ran and no notifier reported a failure); its URL goes to curl on
-# stdin like the other secrets. Note: ntfy and webhook run curl without -f, so an HTTP error answer there does not count
-# as a failure.
+# stdin like the other secrets. curl -f above: an HTTP error answer (a wrong topic, a refused token) is a failed delivery.
 if [ "$rc" = 0 ] && [ -n "${HEARTBEAT_URL:-}" ]; then
   if cfg=$(cfg_url "$HEARTBEAT_URL" HEARTBEAT_URL); then printf '%s\n' "$cfg" | curl -fsS -m 10 -o /dev/null -K -
   else rc=1; fi

@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-22
+
+### Fixed
+- An image whose registry did not answer was listed under "Up to date". It is now left out of that list, counted in the
+  subject ("N image(s) could not be checked for updates"), and what was known about it stays known.
+- A newer version of an image that was already in the last report was not marked NEW.
+- After a clean report, the next findings were not marked NEW.
+- The NEW markers were used up by a report that was never delivered, or by a scan printed with `--no-notify`.
+- ntfy and webhook: an HTTP error answer counted as delivered, and the heartbeat confirmed it.
+- Images pinned by digest (`name:tag@sha256:...`) and registries with a port were read wrongly. A digest without a tag is
+  listed as "version check not possible".
+- `SCHEDULE=24:00` and later passed the check and then scanned without a pause; it is refused now.
+
+### Changed
+- Container: read-only file system, no Linux capabilities, a health check (can it reach Docker?), and `docker stop` is
+  immediate. If your `data` folder belongs to another user than root, run `chown -R root data` once.
+
 ### Docs
 - Plain-English code comments, section by section (no code changes).
 

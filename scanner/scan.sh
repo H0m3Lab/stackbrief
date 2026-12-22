@@ -5,9 +5,18 @@
 #   3. SECURITY      : HIGH/CRITICAL vulnerabilities that already have a fixed version (Trivy)
 # Then the report goes to the AI gateway (job "update-review"), which sorts it into
 # AI / Admin / Waiting. The notification leads with that review and has the full report below.
-# Never changes anything on the host.
+# Never updates, restarts or changes your containers.
+#
+# Called by:  entrypoint.sh (once a day), or by hand with `docker compose run --rm scanner scan`
+# Reads:      the Docker socket (container list, image details), /config/ignore-versions.txt, STATUS_SOURCES files,
+#             settings from the environment (.env.example lists them)
+# Writes:     /data/reports/<date>*.txt, /data/state/ (lock, prev-keys.txt), a temp folder that is removed at exit
+# Talks to:   image registries (through a regctl container), the AI gateway, and the notifiers in NOTIFY
+# Untrusted:  image names and labels, registry tags, Trivy results, status files, the AI's answer. All of it is
+#             handled as text and never run.
 #   scan.sh [--no-notify]     (--no-notify prints the message instead of sending it)
 set -u
+# --- Settings, work folder and lock ---
 D=/data
 CFG=/config
 HOST_LABEL=${STACKBRIEF_HOST:-this Docker host}
@@ -21,15 +30,19 @@ GATEWAY_URL=${GATEWAY_URL:-http://claude:8765}
 TODAY=$(date +%F)
 mkdir -p "$D/reports" "$D/state"
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+# Only one scan at a time: two would mix up the saved state. The second one leaves quietly (exit 0).
 exec 9>"$D/state/lock"; flock -n 9 || { echo "a scan is already running"; exit 0; }
+# prev-keys.txt = one line per finding of the last scan. What is not in it is marked NEW. When it is empty or missing
+# this counts as a first run and nothing is marked NEW (everything would be).
 IGNORE=$CFG/ignore-versions.txt; [ -f "$IGNORE" ] || IGNORE=/dev/null
 PREV=$D/state/prev-keys.txt; [ -f "$PREV" ] || : > "$PREV"; FIRST_RUN=0; [ -s "$PREV" ] || FIRST_RUN=1
 
+# Ask a registry about an image without pulling it. Errors are hidden here; callers check for an empty answer.
 regctl() { docker run --rm "$REGCTL_IMG" "$@" 2>/dev/null; }
 
 # ---- inventory: configured image ref | image id | container name (stackbrief's own containers included)
-# If Docker cannot be listed, nothing was checked: say so, keep the saved state, and send no heartbeat
-# (before 0.2.4 an unreachable Docker gave "everything up to date" and wiped the NEW markers; Claude audit 2026-12-09).
+# If Docker cannot be listed, nothing was checked: say so, keep the saved state, and send no heartbeat. Without this,
+# an empty list would read as "everything up to date". Proven: tests/docker-unreachable.sh (modes "down" and "empty").
 SCAN_FAILED=0
 if ! docker ps -q > "$WORK/ids" 2> "$WORK/docker.err"; then
   SCAN_FAILED="docker ps failed: $(tr -d '\000-\011\013-\037' < "$WORK/docker.err" | head -c 300)"
@@ -44,18 +57,24 @@ if [ "$SCAN_FAILED" != 0 ]; then
 else   # the whole scan; ends before "# ---- deliver"
 while read -r c; do
   docker inspect -f '{{.Config.Image}}|{{.Image}}|{{.Name}}' "$c"
+# Docker names start with a slash ("/app"): drop it. The sort groups containers of the same image.
 done < "$WORK/ids" | sed 's#|/#|#' | sort > "$WORK/inv"
 cut -d'|' -f1 "$WORK/inv" | sort -u > "$WORK/refs"
+# One work file per report section. "keys" collects this scan's findings and becomes the next prev-keys.txt.
 for f in newver newbuild sec secfull ok notes keys scanfail; do : > "$WORK/$f"; done
 
-# an image reference as written in compose files: registry[:port]/path[:tag], no digest, nothing a shell or sed reads
+# An image reference as written in compose files: registry[:port]/path[:tag], no digest, nothing a shell or sed reads.
+# Used only for the upstream label, which any image author can write.
+# Proven: tests/upstream-label.sh (command text, spaces, newlines and pipes are refused; real references pass).
 valid_image_ref() {
   [[ "$1" =~ ^[a-z0-9]([a-z0-9._/-]*[a-z0-9])?(:[0-9]+)?(/[a-z0-9._-]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?$ ]]
 }
 norm_suffix() { sed -E 's/(-r[0-9]+)?-ls[0-9]+$/-ls#/' <<<"$1"; }   # linuxserver.io build counters
 
+# --- One round per image reference: versions, rebuilds, security ---
 while read -r ref; do
   names=$(grep -F "$ref|" "$WORK/inv" | grep "^$ref|" | cut -d'|' -f3 | sort -u | paste -sd, -)
+  # One reference can run as several image ids (an old container next to a recreated one); each id gets its own scan.
   ids=$(grep -F "$ref|" "$WORK/inv" | grep "^$ref|" | cut -d'|' -f2 | sort -u)
   first_id=$(head -1 <<<"$ids")
   # patch layer: label stackbrief.upstream (or homelab.upstream) = the official image it was built on
@@ -69,6 +88,7 @@ while read -r ref; do
   repo=${vref%:*}; tag=${vref##*:}; [ "$repo" = "$vref" ] && tag=latest
   pnote=""; [ -n "$up" ] && pnote=" [patch layer: change BASE + image tag together, then rebuild]"
   [ -n "$up" ] && echo "  $ref ($names): patch layer on $up; version/rebuild checks use the official image" >> "$WORK/notes"
+  # No registry digest and no upstream label = built on this host: there is nothing to compare it with.
   local_build=0
   [ -z "$up" ] && [ "$(docker image inspect -f '{{len .RepoDigests}}' "$first_id" 2>/dev/null)" = "0" ] && local_build=1
   flagged=0
@@ -78,8 +98,11 @@ while read -r ref; do
   else
     # -- 1. newer version tag
     if ! grep -qxF "$repo" "$IGNORE" && [[ "$tag" =~ ^(v?)([0-9]+(\.[0-9]+)*)(.*)$ ]]; then
+      # Compare only tags of the same style: same "v" prefix, same number of parts, same ending (1.27-alpine never
+      # suggests 1.28 or 1.28.1-alpine). The major version decides between "update" and "planned migration".
       pre=${BASH_REMATCH[1]}; nums=${BASH_REMATCH[2]}; suf=$(norm_suffix "${BASH_REMATCH[4]}")
       ncomp=$(awk -F. '{print NF}' <<<"$nums")
+      # One retry after 20 s: registries refuse bursts of requests (rate limits).
       regctl tag ls "$repo" > "$WORK/tags" || { sleep 20; regctl tag ls "$repo" > "$WORK/tags"; } \
         || echo "  $ref: could not list tags (registry refused twice; checked again next run)" >> "$WORK/notes"
       cur_major=$(cut -d. -f1 <<<"$nums")
@@ -90,6 +113,8 @@ while read -r ref; do
         [ "$(awk -F. '{print NF}' <<<"${BASH_REMATCH[2]}")" = "$ncomp" ] || continue
         echo "$(cut -d. -f1 <<<"${BASH_REMATCH[2]}") $t"
       done < "$WORK/tags" > "$WORK/cands"
+      # best = newest within the running major version, top = newest of all. The current tag is added to both lists, so an
+      # empty list never suggests a downgrade.
       best=$({ awk -v m="$cur_major" '$1==m{print $2}' "$WORK/cands"; echo "$tag"; } | sort -V | tail -1)
       top=$({ awk '{print $2}' "$WORK/cands"; echo "$tag"; } | sort -V | tail -1)
       major_note=""; [ "$top" != "$best" ] && major_note=" (new major $top also out - planned migration, not urgent)"
@@ -102,6 +127,8 @@ while read -r ref; do
     # -- 2. newer build of the same tag (registry digest vs what runs / what the patch layer was built on)
     remote=$(regctl image digest "$vref")
     if [ -n "$remote" ]; then
+      # Plain image: compare the ids that run. Patch layer: compare the local copy of the official image it was built on,
+      # because the patched image itself has no digest in that registry. No local copy = shown as needing a rebuild.
       cmpids=$ids; action="pull + recreate"
       if [ -n "$up" ]; then
         cmpids=$(docker image inspect -f '{{.Id}}' "$up" 2>/dev/null || echo missing-base)
@@ -121,14 +148,18 @@ while read -r ref; do
   # -- 3. security scan of exactly what runs (each distinct image id)
   for id in $ids; do
     idnames=$(grep -F "$ref|$id|" "$WORK/inv" | cut -d'|' -f3 | sort -u | paste -sd, -)
+    # Trivy reads the image through the Docker socket (root on the host, so its image is pinned by digest above).
+    # --ignore-unfixed: only list what an update can solve. The named volume keeps its database between days.
     docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$TRIVY_CACHE":/root/.cache \
       "$TRIVY_IMG" image --quiet --scanners vuln --severity "$SEVERITY" --ignore-unfixed \
       --format json "$id" > "$WORK/t.json" 2>"$WORK/t.err"
     if ! jq -e . "$WORK/t.json" >/dev/null 2>&1; then
       # a failed scan is not "up to date": listed as failed, and its known CVEs stay known (no false NEW next time)
+      # Proven: tests/trivy-failure.sh
       echo "  $ref: security scan failed ($(head -c 150 "$WORK/t.err" | tr '\n' ' '))" >> "$WORK/notes"
       echo "$ref" >> "$WORK/scanfail"; grep -F "cve|$repo|" "$PREV" >> "$WORK/keys"; flagged=1; continue
     fi
+    # One line per CVE and package, critical first: severity|id|package|installed|fixed in.
     jq -r '[.Results[]?.Vulnerabilities[]?] | unique_by(.VulnerabilityID+.PkgName)
            | sort_by(if .Severity=="CRITICAL" then 0 else 1 end) | .[]
            | "\(.Severity)|\(.VulnerabilityID)|\(.PkgName)|\(.InstalledVersion)|\(.FixedVersion)"' "$WORK/t.json" > "$WORK/v"
@@ -137,6 +168,7 @@ while read -r ref; do
       # CVE keys use the repository without the tag, so a version bump doesn't re-mark old findings as NEW
       cut -d'|' -f2 "$WORK/v" | sort -u | awk -v p="cve|$repo|" '{print p $0}' > "$WORK/vk"   # data, never a sed program
       newc=$(grep -cvxFf "$PREV" "$WORK/vk"); [ "$FIRST_RUN" = 1 ] && newc=0
+      # Several ids for one reference: add a short id, so the lines can be told apart.
       build=""; [ "$(wc -w <<<"$ids")" -gt 1 ] && build=" [build ${id#sha256:}"; build="${build:0:20}${build:+]}"
       newtxt=""; [ "$newc" -gt 0 ] && newtxt=", $newc new"
       { echo "$ref$build ($idnames): $crit critical, $high high$newtxt"
@@ -157,10 +189,13 @@ while read -r ref; do
 done < "$WORK/refs"
 
 # ---- assemble the report
+# Put NEW in front of a line whose image was not in the last scan's list. $1 = key type (ver or build). It looks at the
+# image only, so a still newer version of an image that was already listed is not marked.
 mark_new() { while read -r line; do
   first=$(awk '{print $1}' <<<"$line")
   if [ "$FIRST_RUN" = 1 ] || grep -q "^$1|${first%:*}" "$PREV"; then echo "  $line"; else echo "  NEW $line"; fi
 done; }
+# The counts and the subject line. A failed security scan is always named in it (tests/trivy-failure.sh).
 nv=$(wc -l < "$WORK/newver"); nb=$(wc -l < "$WORK/newbuild"); ns=$(grep -c '^[^ ]' "$WORK/sec")
 nnew=$(sort -u "$WORK/keys" | grep -cvxFf "$PREV"); [ "$FIRST_RUN" = 1 ] && nnew=0
 SUBJ="[Stackbrief] $HOST_LABEL $TODAY: $nv new version(s), $nb rebuild(s), $ns image(s) with fixable security issues"
@@ -185,12 +220,14 @@ nf=$(sort -u "$WORK/scanfail" | grep -c .)
   echo
   echo "-- Stackbrief scan, $(date '+%F %T %Z'). Full findings: reports/$TODAY-security.txt"
 } > "$WORK/body"
+# The day's files: the report, and every single finding for looking things up. A second scan the same day replaces them.
 cp "$WORK/body" "$D/reports/$TODAY.txt"
 { echo "image|severity|id|package|installed|fixed in"; cat "$WORK/secfull"; } > "$D/reports/$TODAY-security.txt"
 
 # ---- optional status sources: summary files other apps write (schema "<app>-status/1", e.g. UnraidGuard).
 # Off when STATUS_SOURCES is empty. Shown above the brief, outside the AI-reviewed report. A missing, unknown or
-# old file gives exactly one line. Values come from another app: control characters stripped, lines capped.
+# old file gives exactly one line. Values come from another app: control characters are stripped, at most 15 lines of
+# 200 characters are shown. Proven: tests/status-sources.sh (the caps on lines and length: untested).
 status_block() {
   local f max now age src
   max=$(( ${STATUS_MAX_AGE_MIN:-30} * 60 )); now=$(date +%s)
@@ -212,15 +249,20 @@ STATUS=$(status_block)
 
 # Secrets go to curl as a config on stdin (-K -), never as arguments: arguments are visible to every user
 # of the host in ps and /proc/<pid>/cmdline while the transfer runs.
+# Proven by tests/delivery-secrets.sh for the webhook, heartbeat and ntfy values; (untested) for GATEWAY_KEY and SMTP_PASS.
+# cfgq escapes backslash and double quote for curl's config syntax (same test, "quote and backslash escaped").
 cfgq() { printf '%s' "$1" | sed 's/[\\"]/\\&/g'; }
 # A URL that may carry a token (webhook, heartbeat) as a curl config line: url = "...". Control characters are
-# refused: a newline would let the value add its own curl options to the config.
+# refused: a newline would let the value add its own curl options to the config. $1 = URL, $2 = setting name for the
+# message. Returns 1 when refused. Proven: tests/delivery-secrets.sh ("newline in WEBHOOK_URL", "control char in ...").
 cfg_url() {
   if [[ "$1" == *[[:cntrl:]]* ]]; then echo "$2 contains a control character; not used" >&2; return 1; fi
   printf 'url = "%s"\n' "$(cfgq "$1")"
 }
 
 # ---- AI review (gateway job update-review). Any failure -> plain report with a one-line reason.
+# Only the report text is sent. The answer is used from its "==== AI ====" line on, so chatter before it is dropped;
+# an answer without that line counts as a failure.
 review_note=""
 if [ -n "${GATEWAY_KEY:-}" ]; then
   jq -n --rawfile input "$WORK/body" '{job:"update-review", input:$input}' > "$WORK/req.json"
@@ -236,6 +278,7 @@ if [ -n "${GATEWAY_KEY:-}" ]; then
 else
   review_note="AI review skipped: GATEWAY_KEY is not set."
 fi
+# The message: the AI's brief first when there is one, always with the full report below it.
 if [ -s "$WORK/review" ]; then
   cp "$WORK/review" "$D/reports/$TODAY-review.txt"
   { echo "Stackbrief for $HOST_LABEL - AI-reviewed. Nothing was changed."
@@ -247,6 +290,8 @@ if [ -s "$WORK/review" ]; then
 else
   { echo "($review_note)"; [ -n "$STATUS" ] && { echo; echo "==== Status ===="; echo "$STATUS"; }; echo; cat "$WORK/body"; } > "$WORK/msg"
 fi
+# Delete old reports, then save this scan's findings for the next comparison. This happens before delivery and also with
+# --no-notify, so a scan printed by hand uses up the NEW markers.
 find "$D/reports" -name '*.txt' -mtime +"$KEEP_DAYS" -delete
 sort -u "$WORK/keys" > "$PREV"
 fi   # end of the scan (SCAN_FAILED = 0)
@@ -256,6 +301,7 @@ fi   # end of the scan (SCAN_FAILED = 0)
 rc=0; [ "$SCAN_FAILED" = 0 ] || rc=1   # a failed scan is delivered, but never confirmed by the heartbeat
 for n in $(tr ',' ' ' <<<"${NOTIFY:-stdout}"); do
   case $n in
+    # SMTP_URL is smtps:// or smtp://; --ssl-reqd refuses to log in or send without TLS (untested).
     smtp)
       { printf 'From: Stackbrief <%s>\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s.%s@stackbrief>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n' \
           "$MAIL_FROM" "$MAIL_TO" "$SUBJ" "$(date -R)" "$(date +%s)" "$RANDOM"
@@ -279,7 +325,9 @@ for n in $(tr ',' ' ' <<<"${NOTIFY:-stdout}"); do
     *) echo "unknown NOTIFY target '$n'"; rc=1 ;;
   esac
 done
-# ---- heartbeat (only after every notifier worked); its URL goes to curl on stdin like the other secrets
+# ---- heartbeat (only when rc is still 0: the scan ran and no notifier reported a failure); its URL goes to curl on
+# stdin like the other secrets. Note: ntfy and webhook run curl without -f, so an HTTP error answer there does not count
+# as a failure.
 if [ "$rc" = 0 ] && [ -n "${HEARTBEAT_URL:-}" ]; then
   if cfg=$(cfg_url "$HEARTBEAT_URL" HEARTBEAT_URL); then printf '%s\n' "$cfg" | curl -fsS -m 10 -o /dev/null -K -
   else rc=1; fi

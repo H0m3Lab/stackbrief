@@ -58,6 +58,7 @@ REF="example/app:1.0@sha256:0123" scan
 ok "pinned by digest: tag is read"                'grep -q "example/app 1.0 -> 1.1" <<<"$out" && grep -q "digest example/app:1.0$" "$T/calls"'
 REF="example/app@sha256:0123" scan
 ok "digest without a tag: no guess"               'grep -q "version check not possible" <<<"$out" && ! grep -q "tag ls\|image digest" "$T/calls"'
+ok "digest without a tag: not in the Up to date list" '! sed -n "/== Up to date/,/^== /p" <<<"$out" | grep -q "example/app"'
 REF="192.0.2.5:5000/team/app" scan
 ok "a registry port is not a tag"                 'grep -q "digest 192.0.2.5:5000/team/app$" "$T/calls"'
 for t in 24:00 29:59 7:15 07:60; do

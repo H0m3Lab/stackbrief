@@ -26,10 +26,10 @@ cat >> "$FAKE_DIR/stdin.log"; echo >> "$FAKE_DIR/stdin.log"
 exit 0
 EOF
 chmod +x "$T/bin/curl"
-echo "report text" > "$T/work/msg"
+echo "report text" > "$T/work/msg"; : > "$T/work/keys"
 run() {   # run the delivery code with the given extra environment; sets rc and out
   : > "$T/argv.log"; : > "$T/stdin.log"
-  out=$(env PATH="$T/bin:$PATH" FAKE_DIR="$T" WORK="$T/work" SUBJ="Stackbrief test" TODAY=2026-01-01 "$@" \
+  out=$(env PATH="$T/bin:$PATH" FAKE_DIR="$T" WORK="$T/work" STATE="$T/state" SUBJ="Stackbrief test" TODAY=2026-01-01 "$@" \
         bash "$T/deliver.sh" 2>&1); rc=$?
 }
 

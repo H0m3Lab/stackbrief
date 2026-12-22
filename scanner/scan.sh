@@ -107,6 +107,7 @@ while read -r ref; do
     echo "  $ref ($names): built locally; version check skipped, security scan below" >> "$WORK/notes"
   elif [ "$no_tag" = 1 ]; then
     echo "  $ref ($names): pinned by digest without a tag; version check not possible, security scan below" >> "$WORK/notes"
+    flagged=1   # not "up to date": nobody knows
   else
     # -- 1. newer version tag
     if ! grep -qxF "$repo" "$IGNORE" && [[ "$tag" =~ ^(v?)([0-9]+(\.[0-9]+)*)(.*)$ ]]; then
@@ -337,7 +338,9 @@ done
 # Everything arrived: from now on these findings are known. A report nobody got, or one printed by hand (--no-notify), does
 # not use up the NEW markers. Written beside it and renamed, so a stop never leaves half a list.
 # Proven: tests/report-state.sh "failed delivery", "--no-notify".
-if [ "$rc" = 0 ]; then sort -u "$WORK/keys" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"; fi
+if [ "$rc" = 0 ]; then
+  { sort -u "$WORK/keys" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"; } || { echo "could not save the state in $STATE"; rc=1; }
+fi
 # ---- heartbeat (only when rc is still 0: the scan ran and no notifier reported a failure); its URL goes to curl on
 # stdin like the other secrets. curl -f above: an HTTP error answer (a wrong topic, a refused token) is a failed delivery.
 if [ "$rc" = 0 ] && [ -n "${HEARTBEAT_URL:-}" ]; then

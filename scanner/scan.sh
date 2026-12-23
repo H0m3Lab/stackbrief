@@ -50,16 +50,26 @@ if ! docker ps -q > "$WORK/ids" 2> "$WORK/docker.err"; then
 elif [ ! -s "$WORK/ids" ]; then
   SCAN_FAILED="Docker reported no running containers (the scanner itself should be one)"
 fi
+# Which images they run. A container that ended since is no problem; one that still runs but can't be inspected means
+# Docker went away in between, and a short list would again read as "everything up to date". Modes "gone" and "partly".
+if [ "$SCAN_FAILED" = 0 ]; then
+  : > "$WORK/inv.raw"
+  while read -r c; do
+    docker inspect -f '{{.Config.Image}}|{{.Image}}|{{.Name}}' "$c" >> "$WORK/inv.raw" 2>/dev/null && continue
+    if ! docker ps -q > "$WORK/ids.now" 2>/dev/null || grep -qxF "$c" "$WORK/ids.now"; then
+      SCAN_FAILED="Docker stopped answering while the containers were read"; break
+    fi
+  done < "$WORK/ids"
+  [ "$SCAN_FAILED" != 0 ] || [ -s "$WORK/inv.raw" ] || SCAN_FAILED="none of the containers could be read"
+fi
 if [ "$SCAN_FAILED" != 0 ]; then
   SUBJ="[Stackbrief] $HOST_LABEL $TODAY: scan FAILED - Docker not reachable"
   { echo "Stackbrief could not list the containers on $HOST_LABEL, so NOTHING was checked."
     echo "$SCAN_FAILED"
     echo "The saved state was kept: the next good scan compares against the last good one."; } > "$WORK/msg"
 else   # the whole scan; ends before "# ---- deliver"
-while read -r c; do
-  docker inspect -f '{{.Config.Image}}|{{.Image}}|{{.Name}}' "$c"
 # Docker names start with a slash ("/app"): drop it. The sort groups containers of the same image.
-done < "$WORK/ids" | sed 's#|/#|#' | sort > "$WORK/inv"
+sed 's#|/#|#' "$WORK/inv.raw" | sort > "$WORK/inv"
 cut -d'|' -f1 "$WORK/inv" | sort -u > "$WORK/refs"
 # One work file per report section. "keys" collects this scan's findings and becomes the next prev-keys.txt.
 for f in newver newbuild sec secfull ok notes keys scanfail unchecked; do : > "$WORK/$f"; done
@@ -181,13 +191,15 @@ while read -r ref; do
            | "\(.Severity)|\(.VulnerabilityID)|\(.PkgName)|\(.InstalledVersion)|\(.FixedVersion)"' "$WORK/t.json" > "$WORK/v"
     if [ -s "$WORK/v" ]; then
       crit=$(grep -c '^CRITICAL' "$WORK/v"); high=$(grep -c '^HIGH' "$WORK/v")
+      # other severities only exist when SEVERITY asks for them
+      others=$(cut -d'|' -f1 "$WORK/v" | grep -vxE 'CRITICAL|HIGH' | sort | uniq -c | awk '{printf ", %d %s", $1, tolower($2)}')
       # CVE keys use the repository without the tag, so a version bump doesn't re-mark old findings as NEW
       cut -d'|' -f2 "$WORK/v" | sort -u | awk -v p="cve|$repo|" '{print p $0}' > "$WORK/vk"   # data, never a sed program
       newc=$(grep -cvxFf "$PREV" "$WORK/vk"); [ "$FIRST_RUN" = 1 ] && newc=0
       # Several ids for one reference: add a short id, so the lines can be told apart.
       build=""; [ "$(wc -w <<<"$ids")" -gt 1 ] && build=" [build ${id#sha256:}"; build="${build:0:20}${build:+]}"
       newtxt=""; [ "$newc" -gt 0 ] && newtxt=", $newc new"
-      { echo "$ref$build ($idnames): $crit critical, $high high$newtxt"
+      { echo "$ref$build ($idnames): $crit critical, $high high$others$newtxt"
         grep '^CRITICAL' "$WORK/v" | cut -d'|' -f2,3 | sort -u -t'|' -k1,1 | head -3 | while IFS='|' read -r cve pkg; do
           echo "      critical: $cve in $pkg"
         done
@@ -233,8 +245,10 @@ nu=$(sort -u "$WORK/unchecked" | grep -c .)
   echo "-- Stackbrief scan, $(date '+%F %T %Z'). Full findings: reports/$TODAY-security.txt"
 } > "$WORK/body"
 # The day's files: the report, and every single finding for looking things up. A second scan the same day replaces them.
-cp "$WORK/body" "$D/reports/$TODAY.txt"
-{ echo "image|severity|id|package|installed|fixed in"; cat "$WORK/secfull"; } > "$D/reports/$TODAY-security.txt"
+# One printed by hand (--no-notify) gets files of its own, so what was sent today stays. Proven: tests/report-state.sh.
+DAY=$TODAY; [ "${1:-}" = "--no-notify" ] && DAY=$TODAY-preview
+cp "$WORK/body" "$D/reports/$DAY.txt"
+{ echo "image|severity|id|package|installed|fixed in"; cat "$WORK/secfull"; } > "$D/reports/$DAY-security.txt"
 
 # ---- optional status sources: summary files other apps write (schema "<app>-status/1", e.g. UnraidGuard).
 # Off when STATUS_SOURCES is empty. Shown above the brief, outside the AI-reviewed report. A missing, unknown or
@@ -290,9 +304,11 @@ if [ -n "${GATEWAY_KEY:-}" ]; then
 else
   review_note="AI review skipped: GATEWAY_KEY is not set."
 fi
+# an earlier scan of today may have left its AI review: it does not belong to this report
+rm -f "$D/reports/$DAY-review.txt"
 # The message: the AI's brief first when there is one, always with the full report below it.
 if [ -s "$WORK/review" ]; then
-  cp "$WORK/review" "$D/reports/$TODAY-review.txt"
+  cp "$WORK/review" "$D/reports/$DAY-review.txt"
   { echo "Stackbrief for $HOST_LABEL - AI-reviewed. Nothing was changed."
     echo "To start: paste everything from '==== AI ====' down to (not including) '==== Admin ====' into your AI coding agent."
     [ -n "$STATUS" ] && { echo; echo "==== Status ===="; echo "$STATUS"; }

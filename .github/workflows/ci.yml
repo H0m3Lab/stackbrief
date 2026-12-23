@@ -22,6 +22,8 @@ jobs:
           persist-credentials: false
       - name: ShellCheck
         run: docker run --rm -v "$PWD:/m:ro" koalaman/shellcheck:v0.10.0@sha256:2097951f02e735b613f4a34de20c40f937a6c8f18ecb170612c88c34517221fb -S warning /m/scanner/scan.sh /m/scanner/entrypoint.sh
+      - name: Next run on the nights the clocks change
+        run: bash tests/schedule.sh
       - name: Upstream label cannot reach a shell
         run: docker run --rm -v "$PWD:/m:ro" alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf sh -c "apk add -q bash && bash /m/tests/upstream-label.sh"
       - name: Webhook and heartbeat URLs stay off the command line

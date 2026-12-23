@@ -65,5 +65,10 @@ for t in 24:00 29:59 7:15 07:60; do
   out=$(SCHEDULE=$t timeout 5 bash "$D/scanner/entrypoint.sh" 2>&1); rc=$?
   ok "SCHEDULE $t is refused"                     '[ $rc = 1 ] && grep -q "must be HH:MM" <<<"$out"'
 done
+# 0.2.8: a scan printed by hand never replaces the files of the report that was sent today
+T8=$(date +%F); for x in "" -security -review; do echo "sent$x" > "/data/reports/$T8$x.txt"; done
+env PATH="$T/bin:$PATH" FAKE_DIR="$T" NOTIFY=stdout bash "$D/scanner/scan.sh" --no-notify >/dev/null 2>&1
+ok "--no-notify: today's sent files stay" '[ "$(cat /data/reports/$T8.txt /data/reports/$T8-security.txt /data/reports/$T8-review.txt | tr "\n" " ")" = "sent sent-security sent-review " ]'
+ok "--no-notify: has its own files"       '[ -s "/data/reports/$T8-preview.txt" ]'
 echo "report-state: $pass passed, $fail failed"
 [ "$fail" = 0 ]

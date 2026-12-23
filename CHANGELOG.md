@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-22
+
+### Fixed
+- When Docker stopped answering in the middle of a scan, the report could say "everything up to date" and forget the known
+  findings. The scan counts as failed now and the saved state is kept.
+- With `SEVERITY` set to more than HIGH and CRITICAL, the others were listed but not counted ("0 critical, 0 high").
+- `scan --no-notify` replaced the report that was sent that day; it writes `<date>-preview` files now.
+- A second scan on one day without an AI review left the review of the first one next to the new report.
+- A `SCHEDULE` between 02:00 and 03:00 scanned without a pause on the day the clocks go forward.
+
 ## [0.2.7] - 2026-12-22
 
 ### Fixed

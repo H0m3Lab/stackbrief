@@ -13,6 +13,13 @@ mkdir -p "$T/bin" /data/state /config
 cat > "$T/bin/docker" <<'X'
 #!/bin/bash
 [ "$FAKE_DOCKER" = down ] && { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2; exit 1; }
+case "$FAKE_DOCKER $1" in
+  # gone: lists two containers, then never answers again. partly: one of the two can't be read although it still runs
+  "gone ps") n=$(cat "$FAKE_DIR/n" 2>/dev/null || echo 0); echo $((n+1)) > "$FAKE_DIR/n"; [ "$n" = 0 ] && printf 'c1\nc2\n' && exit 0; exit 1 ;;
+  "gone "*) exit 1 ;;
+  "partly ps") printf 'c1\nc2\n' ;;
+  "partly inspect") [ "${@: -1}" = c1 ] && echo "example/app:1.0|sha256:abc|/app" || exit 1 ;;
+esac
 exit 0   # "empty": running, no containers
 X
 cat > "$T/bin/curl" <<'X'
@@ -20,7 +27,8 @@ cat > "$T/bin/curl" <<'X'
 cat >> "$FAKE_DIR/curl.log"; printf '%s\n' "$@" >> "$FAKE_DIR/curl.log"; exit 0
 X
 chmod +x "$T/bin/docker" "$T/bin/curl"
-for mode in down empty; do
+for mode in down empty gone partly; do
+  rm -f "$T/n"
   printf 'ver|app:1.0\n' > /data/state/prev-keys.txt; : > "$T/curl.log"
   out=$(env PATH="$T/bin:$PATH" FAKE_DIR="$T" FAKE_DOCKER=$mode NOTIFY=stdout \
         HEARTBEAT_URL='https://ping.example.com/push/BEAT' bash "$D/scanner/scan.sh" 2>&1); rc=$?

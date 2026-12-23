@@ -28,5 +28,21 @@ ok "never 'everything up to date'"            '! grep -q "everything up to date"
 ok "image not in the Up to date list"         '! sed -n "/== Up to date/,/^== /p" <<<"$out" | grep -q "example/app"'
 ok "the failure is in the notes"              'grep -q "example/app:1.0: security scan failed" <<<"$out"'
 ok "known CVE kept for the next run"          'grep -qx "cve|example/app|CVE-2026-0001" /data/state/prev-keys.txt'
+# 0.2.8: severities other than CRITICAL and HIGH are counted too; a container that ended during the scan is no failure
+cat > "$T/bin/docker" <<'X'
+#!/bin/bash
+case "$1 $2" in
+  "ps -q") if [ -e "$FAKE_DIR/second" ]; then echo c1; else touch "$FAKE_DIR/second"; printf 'c1\nended\n'; fi ;;
+  "inspect -f") [ "${@: -1}" = c1 ] && echo "example/app:1.0|sha256:abc123|/app" || exit 1 ;;
+  "image inspect") echo "" ;;
+  run*) case "$*" in *trivy*) echo '{"Results":[{"Class":"os-pkgs","Vulnerabilities":[{"Severity":"MEDIUM","VulnerabilityID":"CVE-1","PkgName":"a","InstalledVersion":"1","FixedVersion":"2"},{"Severity":"MEDIUM","VulnerabilityID":"CVE-2","PkgName":"b","InstalledVersion":"1","FixedVersion":"2"},{"Severity":"HIGH","VulnerabilityID":"CVE-3","PkgName":"c","InstalledVersion":"1","FixedVersion":"2"}]}]}' ;; esac ;;
+esac
+exit 0
+X
+mkdir -p /data/reports; echo old > "/data/reports/$(date +%F)-review.txt"
+out=$(env PATH="$T/bin:$PATH" FAKE_DIR="$T" NOTIFY=stdout SEVERITY=MEDIUM,HIGH,CRITICAL bash "$D/scanner/scan.sh" 2>&1); rc=$?
+ok "medium findings are counted"              'grep -q "0 critical, 1 high, 2 medium" <<<"$out"'
+ok "an ended container does not fail the scan" '[ "$rc" = 0 ] && ! grep -q "scan FAILED" <<<"$out"'
+ok "no old AI review next to a new report"    '! ls /data/reports/*-review.txt >/dev/null 2>&1'
 echo "trivy-failure: $pass passed, $fail failed"
 [ "$fail" = 0 ]

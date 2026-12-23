@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-23
+
+### Fixed
+- A registry check or security scan that hangs is stopped (after 2 and 30 minutes; `REGCTL_TIMEOUT` and `TRIVY_TIMEOUT` in seconds)
+  and its container removed. Before, it kept the lock and every later scan left at once.
+
 ## [0.2.8] - 2026-12-22
 
 ### Fixed
@@ -132,7 +138,7 @@ First public release.
 ### Fixed
 - Line endings forced to LF so the scripts work when the repository is cloned on Windows.
 
-[Unreleased]: https://github.com/H0m3Lab/stackbrief/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/H0m3Lab/stackbrief/compare/v0.2.9...HEAD
 [0.2.2]: https://github.com/H0m3Lab/stackbrief/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/H0m3Lab/stackbrief/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/H0m3Lab/stackbrief/compare/v0.1.0...v0.2.0

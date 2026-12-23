@@ -38,8 +38,23 @@ exec 9>"$D/state/lock"; flock -n 9 || { echo "a scan is already running"; exit 0
 IGNORE=$CFG/ignore-versions.txt; [ -f "$IGNORE" ] || IGNORE=/dev/null
 STATE=$D/state/prev-keys.txt; PREV=$STATE; FIRST_RUN=0; [ -f "$PREV" ] || { PREV=/dev/null; FIRST_RUN=1; }
 
+# One of our tool containers, with a time limit: a registry or a scan that hangs would keep the lock, and every later scan
+# would leave with "already running". Ending the docker command does not always end its container, so that is removed too.
+# $1 = seconds, the rest = arguments for docker run. Proven: tests/trivy-failure.sh "a hanging scan ends".
+tool() {
+  local limit=$1 name="stackbrief-tool-$$-$RANDOM" rc start=$SECONDS; shift
+  timeout -k 15 "$limit" docker run --rm --name "$name" "$@"; rc=$?
+  # by the clock, not by the exit code: a container that ran out of memory ends with 137 too
+  TOOL_STOPPED=""
+  if [ "$rc" != 0 ] && [ $((SECONDS - start)) -ge "$limit" ]; then
+    docker rm -f "$name" >/dev/null 2>&1; TOOL_STOPPED="stopped after $limit seconds; "
+  fi
+  return $rc
+}
+REGCTL_LIMIT=${REGCTL_TIMEOUT:-120}; TRIVY_LIMIT=${TRIVY_TIMEOUT:-1800}
+
 # Ask a registry about an image without pulling it. Errors are hidden here; callers check for an empty answer.
-regctl() { docker run --rm "$REGCTL_IMG" "$@" 2>/dev/null; }
+regctl() { tool "$REGCTL_LIMIT" "$REGCTL_IMG" "$@" 2>/dev/null; }
 
 # ---- inventory: configured image ref | image id | container name (stackbrief's own containers included)
 # If Docker cannot be listed, nothing was checked: say so, keep the saved state, and send no heartbeat. Without this,
@@ -176,13 +191,13 @@ while read -r ref; do
     idnames=$(grep -F "$ref|$id|" "$WORK/inv" | cut -d'|' -f3 | sort -u | paste -sd, -)
     # Trivy reads the image through the Docker socket (root on the host, so its image is pinned by digest above).
     # --ignore-unfixed: only list what an update can solve. The named volume keeps its database between days.
-    docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$TRIVY_CACHE":/root/.cache \
+    tool "$TRIVY_LIMIT" -v /var/run/docker.sock:/var/run/docker.sock -v "$TRIVY_CACHE":/root/.cache \
       "$TRIVY_IMG" image --quiet --scanners vuln --severity "$SEVERITY" --ignore-unfixed \
       --format json "$id" > "$WORK/t.json" 2>"$WORK/t.err"
     if ! jq -e . "$WORK/t.json" >/dev/null 2>&1; then
       # a failed scan is not "up to date": listed as failed, and its known CVEs stay known (no false NEW next time)
       # Proven: tests/trivy-failure.sh
-      echo "  $ref: security scan failed ($(head -c 150 "$WORK/t.err" | tr '\n' ' '))" >> "$WORK/notes"
+      echo "  $ref: security scan failed ($TOOL_STOPPED$(head -c 150 "$WORK/t.err" | tr '\n' ' '))" >> "$WORK/notes"
       echo "$ref" >> "$WORK/scanfail"; grep -F "cve|$repo|" "$PREV" >> "$WORK/keys"; flagged=1; continue
     fi
     # One line per CVE and package, critical first: severity|id|package|installed|fixed in.

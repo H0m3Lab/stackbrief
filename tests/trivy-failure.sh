@@ -3,7 +3,7 @@
 # A failed Trivy scan must never be reported as "up to date" (Claude audit 2026-12-09: the image landed in the
 # "Up to date" list and the subject could say "everything up to date"), and its known CVEs must stay known.
 # Runs the real scan.sh with a fake docker (one container; regctl answers nothing; Trivy fails). Writes /data:
-#   docker run --rm -v "$PWD:/m:ro" alpine:3.24 sh -c "apk add -q bash jq curl && bash /m/tests/trivy-failure.sh"
+#   docker run --rm -v "$PWD:/m:ro" alpine:3.24 sh -c "apk add -q bash jq curl coreutils && bash /m/tests/trivy-failure.sh"
 set -u
 D=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -44,5 +44,22 @@ out=$(env PATH="$T/bin:$PATH" FAKE_DIR="$T" NOTIFY=stdout SEVERITY=MEDIUM,HIGH,C
 ok "medium findings are counted"              'grep -q "0 critical, 1 high, 2 medium" <<<"$out"'
 ok "an ended container does not fail the scan" '[ "$rc" = 0 ] && ! grep -q "scan FAILED" <<<"$out"'
 ok "no old AI review next to a new report"    '! ls /data/reports/*-review.txt >/dev/null 2>&1'
+# 0.2.9: a Trivy that hangs is stopped, its container removed, and the image counts as "scan failed"
+cat > "$T/bin/docker" <<'X'
+#!/bin/bash
+case "$1 $2" in
+  "ps -q") echo c1 ;;
+  "inspect -f") echo "example/app:1.0|sha256:abc123|/app" ;;
+  "image inspect") echo "" ;;
+  "rm -f") echo "$3" >> "$FAKE_DIR/removed" ;;
+  run*) case "$*" in *trivy*) exec sleep 60 ;; esac ;;
+esac
+exit 0
+X
+start=$SECONDS
+out=$(env PATH="$T/bin:$PATH" FAKE_DIR="$T" TRIVY_TIMEOUT=2 NOTIFY=stdout bash "$D/scanner/scan.sh" 2>&1); rc=$?
+ok "a hanging scan ends"                      '[ $((SECONDS - start)) -lt 40 ]'
+ok "it counts as failed, with the reason"     'grep -q "security scan failed (stopped after 2 seconds" <<<"$out"'
+ok "its container is removed"                 'grep -q "^stackbrief-tool-" "$T/removed"'
 echo "trivy-failure: $pass passed, $fail failed"
 [ "$fail" = 0 ]
